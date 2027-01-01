@@ -2,11 +2,11 @@
 
 
 class DBMCal:
-    VERSION = "0.0.0"
+    VERSION = "1.0.0"
     CMDB_TYPE = "application"
     CMDB_SUBTYPE = "Enterprise scheduler"
     CMDB_SUPPLIER = "Nadim-Daniel"
-    CMDB_CODENAME = "Deneb"
+    CMDB_CODENAME = "Gacrux"
     BASE_DIR = "/opt/prod/bmcal"
     CMDB_COMPONENTS = (("Client", "/clients/geoip"),)
     CMDB_DATABASES = (("Cockpit", "bmcaljocdev"), ("Journal", "bmcaljournaldev"))

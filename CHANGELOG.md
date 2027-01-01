@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01 @ 07:01
+
 ### Summary
 
 BMCal schedules weekly BMGeoIP updates in JS7. A controlled handoff
