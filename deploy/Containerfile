@@ -1,0 +1,9 @@
+ARG COMPONENT
+ARG BASE
+FROM ${BASE}
+ARG COMPONENT
+COPY --chmod=0444 engine.jar /opt/sos-berlin.com/js7/${COMPONENT}/lib/sos/com.sos-berlin.js7.engine.js7-engine-2.9.2.jar
+COPY --chmod=0444 driver.jar /opt/sos-berlin.com/js7/${COMPONENT}/lib/user_lib/mariadb-java-client-3.5.0.jar
+LABEL org.opencontainers.image.version="Deneb"
+ENV RUN_JS_USER_ID=1000:100
+USER 1000:100

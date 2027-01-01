@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# UC-001. Each run gets a new local MariaDB and a short-lived restricted login.
+set -euo pipefail
+umask 077
+project=$(cd "$(dirname "$0")/.." && pwd)
+driver=$(realpath "${1:?Specify the MariaDB Connector/J 3.5.0 jar}")
+test -f "$driver"
+work=$(mktemp -d /tmp/bmcal-test.XXXXXXXX)
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+export PATH="/usr/sbin:$PATH"
+mariadb-install-db --no-defaults --datadir="$work/db" --skip-test-db \
+    --auth-root-authentication-method=socket --auth-root-socket-user="$(id -un)" >"$work/init.log"
+port=$(python3 -c 'import socket
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    print(s.getsockname()[1])')
+mariadbd --no-defaults --datadir="$work/db" --socket="$work/db.sock" \
+    --pid-file="$work/db.pid" --bind-address=127.0.0.1 --port="$port" \
+    --skip-name-resolve --innodb-buffer-pool-size=32M >"$work/mariadb.log" 2>&1 &
+pid=$!
+client=(mariadb --no-defaults --socket="$work/db.sock")
+for i in {1..100}; do
+    if "${client[@]}" -e 'SELECT 1' >/dev/null 2>&1; then break; fi
+    if ! kill -0 "$pid" 2>/dev/null || [[ $i == 100 ]]; then
+        cat "$work/mariadb.log" >&2
+        exit 1
+    fi
+    sleep .1
+done
+password=$(openssl rand -hex 24)
+"${client[@]}" <<SQL
+CREATE DATABASE bmcal;
+CREATE USER 'journal'@'127.0.0.1' IDENTIFIED BY '$password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON bmcal.* TO 'journal'@'127.0.0.1';
+SQL
+"${client[@]}" bmcal < "$project/sql/journal.sql"
+export BMCAL_JOURNAL_PROPERTIES="$work/journal.properties"
+printf 'url=jdbc:mariadb://127.0.0.1:%s/bmcal\nuser=journal\npassword=%s\n' \
+    "$port" "$password" > "$BMCAL_JOURNAL_PROPERTIES"
+javac -d "$work/classes" "$project/js7/MariaJournal.java" "$project/tests/JournalTest.java"
+java -cp "$work/classes:$driver" JournalTest "$BMCAL_JOURNAL_PROPERTIES"
+if [[ -n ${BMCAL_GEOIP_SOURCE:-} ]]; then
+    geo=$(realpath "$BMCAL_GEOIP_SOURCE")
+    "${client[@]}" bmcal < "$geo/deploy/galera.sql"
+    sed -n '/^CREATE TABLE BmCalRequest/,/ENGINE=InnoDB;/p' "$project/sql/geoip.sql" | "${client[@]}" bmcal
+    export BMCAL_FIXTURE="$work/fixture.env" BMCAL_CLASSPATH="$work/classes:$driver"
+    printf 'DB_HOST=localhost\nDB_PORT=%s\nDB_SOCKET=%s/db.sock\nDB_NAME=bmcal\nDB_USER=%s\nDB_PASSWORD=\n' \
+        "$port" "$work" "$(id -un)" >"$BMCAL_FIXTURE"
+    javac -d "$work/classes" "$project/clients/geoip/GeoIpRequest.java" "$project/tests/GeoIpTest.java"
+    PYTHONPATH="$project:$geo:$geo/tests" "$geo/.venv/bin/python" -B "$project/tests/geoip_flow.py"
+    BMGEOIP_TEST_DATABASE_ENV="$BMCAL_FIXTURE" PYTHONPATH="$geo:$geo/tests" \
+        "$geo/.venv/bin/python" -B -m unittest test_shared_refresh -v
+fi
+if [[ $# == 2 ]]; then
+    cd "$2"
+    test -f js7-tests/src/test/scala/js7/tests/BMCalMoveTest.scala
+    "${SBT:-sbt}" 'js7-tests/Test/testOnly js7.tests.BMCalMoveTest'
+    test "$("${client[@]}" -N bmcal -e 'SELECT COUNT(DISTINCT component) FROM bmcal_segment')" = 2
+fi

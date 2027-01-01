@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Apply the UC-002 adapter to one existing native refresh installation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+host=$(python3 -B -m deploy.installation worker "${1:?worker required}")
+cd clients/geoip
+remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$host" "$@"; }
+base=/opt/prod/bmgeoip-refresh
+unit=/etc/systemd/system/bmgeoip-refresh.service.d
+remote "set -e; test -x $base/current/.venv/bin/python; systemctl is-active --quiet bmgeoip-refresh.timer; test ! -e $unit/bmcal.conf; test ! -e $base/bmcal/poll.py; test -z \"\$(systemctl show -p DropInPaths --value bmgeoip-refresh.service)\""
+remote "sudo -n install -d -o root -g root -m 0755 $base/bmcal $unit"
+remote "sudo -n install -o root -g root -m 0644 /dev/stdin $base/bmcal/poll.py" <poll.py
+remote "cd $base/current && PYTHONPATH=$base/current .venv/bin/python -B $base/bmcal/poll.py --help" >/dev/null
+remote "sudo -n install -o root -g root -m 0644 /dev/stdin $unit/bmcal.conf" <bmcal.conf
+remote "set -e; sudo -n systemctl daemon-reload; systemctl show -p ExecStart --value bmgeoip-refresh.service | grep -Fq $base/bmcal/poll.py; sudo -n systemctl start bmgeoip-refresh.service; systemctl is-active bmgeoip-refresh.timer; systemctl show bmgeoip-refresh.service -p Result -p DropInPaths"
