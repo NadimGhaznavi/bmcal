@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Planned move of only the BMCal pod. No worker drain or forced deletion.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target=${1:?destination worker required}
+host=$(python3 -B -m deploy.installation worker "$target")
+context=$(python3 -B -m deploy.installation context)
+k() { kubectl --context "$context" --namespace bmcal "$@"; }
+pod=bmcal-0
+k wait --for=condition=Ready "pod/$pod" --timeout=15s
+origin=$(k get pod "$pod" -o jsonpath='{.spec.nodeName}')
+old=$(k get pod "$pod" -o jsonpath='{.metadata.uid}')
+test -n "$origin" && test "$origin" != "$target" || exit 2
+test "$(k get statefulset bmcal -o jsonpath='{.spec.replicas}')" = 1
+k wait --for=condition=Ready "node/$target" --timeout=10s
+# A worker can garbage-collect preloaded images. Compare all three image IDs
+# to the running pod before disrupting the service.
+images=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$host" \
+    'sudo -n k3s crictl images -o json' | python3 -c '
+import json, sys
+for image in json.load(sys.stdin)["images"]:
+    for tag in image.get("repoTags") or []:
+        if tag.startswith(("localhost/bmcal-", "docker.io/sosberlin/js7:")):
+            print(tag, image["id"])')
+running=$(k get pod "$pod" -o jsonpath='{range .status.containerStatuses[*]}{.image}{" "}{.imageID}{"\n"}{end}')
+test "$(wc -l <<< "$running")" = 3
+while read -r tag id; do
+    grep -Fxq "$tag $id" <<< "$images" || {
+        echo "Stage $tag ($id) on $target before moving" >&2
+        exit 1
+    }
+done <<< "$running"
+echo "Moving $old from $origin to $target"
+date -u +%FT%TZ
+SECONDS=0
+k scale statefulset/bmcal --current-replicas=1 --replicas=0
+k wait --for=delete "pod/$pod" --timeout=180s
+date -u +%FT%TZ
+k patch statefulset bmcal --type=merge -p "{\"spec\":{\"replicas\":1,\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$target\"}}}}}"
+k wait --for=create "pod/$pod" --timeout=45s
+k wait --for=condition=Ready "pod/$pod" --timeout=180s
+date -u +%FT%TZ
+echo "Scale request through pod readiness in ${SECONDS}s"
+test "$(k get pod "$pod" -o jsonpath='{.spec.nodeName}')" = "$target"
+test "$(k get pod "$pod" -o jsonpath='{.metadata.uid}')" != "$old"
+k get pod "$pod" -o custom-columns='UID:.metadata.uid,NODE:.spec.nodeName,START:.status.startTime,READY:.status.containerStatuses[*].ready,RESTARTS:.status.containerStatuses[*].restartCount'
