@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Compile only the client bridge and mount it in the existing Agent.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+context=$(python3 -B -m deploy.installation context)
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+javac --release 17 -d "$out" clients/geoip/GeoIpRequest.java
+kubectl --context "$context" -n bmcal create configmap geoip-client \
+    --from-file="$out/GeoIpRequest.class" --dry-run=client -o json |
+    kubectl --context "$context" -n bmcal apply -f -

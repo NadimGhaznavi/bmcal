@@ -1,0 +1,75 @@
+--- a/js7-journal/src/main/scala/js7/journal/file/JournalLocation.scala
++++ b/js7-journal/src/main/scala/js7/journal/file/JournalLocation.scala
+@@ -15,6 +15,10 @@
+ 
+   val name: String = fileBase.getFileName.toString
+ 
++  private[journal] lazy val maria: Option[MariaJournal] =
++    sys.env.get("BMCAL_JOURNAL_PROPERTIES").map: settings =>
++      new MariaJournal(name, Path.of(settings))
++
+   def snapshotObjectJsonCodec: TypedJsonCodec[Any] =
+     S.snapshotObjectJsonCodec
+ 
+--- a/js7-journal/src/main/scala/js7/journal/recover/StateRecoverer.scala
++++ b/js7-journal/src/main/scala/js7/journal/recover/StateRecoverer.scala
+@@ -70,6 +70,7 @@
+     runningSince: Deadline = now)
+   : Recovered[S] =
+     val initialVolatile = S.configToVolatile(config)
++    journalLocation.maria.foreach(_.restore(journalLocation.fileBase.getParent))
+     val file = journalLocation.currentFile.toOption
+     val fileJournaledStateRecoverer = new FileSnapshotableStateRecoverer(
+       journalFileForInfo = file getOrElse journalLocation.file(EventId.BeforeFirst)/*the expected new filename*/,
+--- a/js7-journal/src/main/scala/js7/journal/file/write/EventJournalWriter.scala
++++ b/js7-journal/src/main/scala/js7/journal/file/write/EventJournalWriter.scala
+@@ -40,6 +40,13 @@
+   protected val statistics: EventStatisticsCounter =
+     new EventStatisticsCounter(initialEventCount)
+   private var _committedEventCount = 0L
++  private var savedLength = 0L
++
++  private def saveBytes(): Unit =
++    journalLocation.maria.foreach: db =>
++      val length = jsonWriter.fileLength
++      db.save(file, savedLength, length)
++      savedLength = length
+ 
+   def closeProperly(sync: Boolean): Unit =
+     try if eventsStarted then endEventSection(sync = sync)
+@@ -52,6 +59,7 @@
+ 
+   def onJournalingStarted(fileLengthBeforeEvents: Long = jsonWriter.fileLength): Unit =
+     assertThat(fileLengthBeforeEvents <= jsonWriter.fileLength)
++    saveBytes()
+     observer.onJournalingStarted(file, journalId,
+       firstEventPositionAndFileEventId = PositionAnd(fileLengthBeforeEvents, fileEventId),
+       // Must have been flushed!
+@@ -88,6 +96,7 @@
+   override def flush(sync: Boolean): Unit =
+     if !isFlushed || sync && !isSynced then
+       super.flush(sync)
++      saveBytes()
+       observer.onFileWritten(jsonWriter.fileLength)
+     end if
+ 
+--- a/js7-journal/src/main/scala/js7/journal/watch/JournalEventWatch.scala
++++ b/js7-journal/src/main/scala/js7/journal/watch/JournalEventWatch.scala
+@@ -216,6 +216,7 @@
+         s"(${Try(toKBGB(size(historic.file))).fold(identity, identity)})")
+       historic.close()
+       try
++        journalLocation.maria.foreach(_.release(historic.file))
+         delete(historic.file)
+         synchronized:
+           fileEventIdToHistoric -= historic.fileEventId
+--- a/js7-journal/src/main/scala/js7/journal/file/JournalFiles.scala
++++ b/js7-journal/src/main/scala/js7/journal/file/JournalFiles.scala
+@@ -125,6 +125,7 @@
+ 
+       def deleteJournal(ignoreFailure: Boolean = false): Unit =
+         logger.warn("DELETE JOURNAL FILES DUE TO RESET")
++        journalLocation.maria.foreach(_.reset())
+         JournalFiles.deleteJournal(journalLocation.fileBase, ignoreFailure)
+ 
+   def updateSymbolicLink(fileBase: Path, toFile: Path): Unit =

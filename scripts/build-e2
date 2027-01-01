@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# E2 private test images. No registry writes.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+src=$(realpath "${1:?path to patched JS7}")
+driver=$(realpath "${2:?Connector/J 3.5.0}")
+test "$(git -C "$src" rev-parse HEAD)" = 73062af43ed7d3b4e75d1630b5381aba630db721
+git -C "$src" apply --check --reverse "$root/js7/journal.patch"
+cmp "$src/js7-journal/src/main/java/js7/journal/file/MariaJournal.java" "$root/js7/MariaJournal.java"
+echo "10b777716f1597aed6612abf1985987089fa5446c3bdea2fa4f48a326929f3f5  $driver" | sha256sum -c -
+ctx=$(mktemp -d)
+trap 'rm -rf -- "$ctx"' EXIT
+cp "$src/target/js7-engine-2.9.2.jar" "$ctx/engine.jar"
+cp "$driver" "$ctx/driver.jar"
+jar tf "$ctx/engine.jar" | grep -Fx js7/journal/file/MariaJournal.class
+version=$(sha256sum "$ctx/engine.jar" | cut -c1-16)
+for c in controller agent; do
+    case "$c" in
+        controller) digest=1dd21eab4e8bd89e70fbebe9466a6544664a8c4bdc2dfc33cc3a5760e5fdbf9c ;;
+        agent) digest=4a2077a5d503a6d4417810787e52fc98011a39c2dd8659c91f508afd71ec3007 ;;
+    esac
+    base="docker.io/sosberlin/js7:$c-2-9-2"
+    test "$(podman image inspect --format '{{.Digest}}' "$base")" = "sha256:$digest"
+    tag="localhost/bmcal-$c:deneb-$version"
+    podman build --network=none --pull=never -f "$root/deploy/Containerfile" \
+        --build-arg BASE="$base" --build-arg COMPONENT="$c" -t "$tag" "$ctx"
+    podman image inspect "$tag" --format '{{.Id}} {{.RepoTags}}'
+done

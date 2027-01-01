@@ -1,0 +1,11 @@
+{
+  "context": "example",
+  "domain": "example.invalid",
+  "writer": "writer",
+  "database": "db",
+  "vip": "192.0.2.50",
+  "workers": {
+    "worker1": "192.0.2.11",
+    "worker2": "192.0.2.12"
+  }
+}
